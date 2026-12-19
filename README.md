@@ -88,6 +88,7 @@ Three feels: **Gentle**, **Smooth**, **Full**. Start on Gentle.
 - **Tested on one stick only: a MOZA AB9 base.** Other DirectInput force feedback sticks may work. None have been tried.
 - **Full** can hold the motors near their maximum in long hard pulls. Sustained high force adds heat and wear on any force feedback base.
 - A motor guard tracks a 40 second running load and eases to 65% after a long stretch near full force.
+- **The guard is a timer, not a thermometer.** The stick reports no temperature through DirectInput, and the AB9 manual gives a peak torque (12 N·m) but no continuous rating or thermal limit. The guard's numbers are a cautious guess, not a MOZA figure.
 - There is no warranty. You run it at your own risk on your own hardware.
 
 ## What it cannot do
@@ -107,7 +108,18 @@ It talks to the stick through standard DirectInput, so other force feedback stic
 
 ## Status
 
-One pilot, one stick, a handful of flights. Weight, G force, buffet, skid and rumble have been flown many times. The control-lock detection has been seen working in one real dive. The newest fixes (lock release, stick re-acquire in VR, controls check) are recent and lightly tested.
+One pilot, one stick, a handful of flights, all on 19 December 2026. Version 1.65 is the one that was flown last.
+
+Works, flown many times: stick weight, G force, stall buffet, skid, runway rumble, and taking the stick back from the game on entering the cockpit (including in VR).
+
+Seen working once: the control lock in a real compression dive (P-38L, Mach 0.68).
+
+Known gaps:
+
+- Damaged controls are not detected reliably. After a hit the stick can stay heavy when it should go slack.
+- At about 430 mph on the deck the program once read low elevator authority while the aircraft was still pulling 4 G. Not settled yet.
+- The lock release added in 1.63 has not been exercised in a real compression dive.
+- The Check controls button has been tested on real map files but only lightly on Windows.
 
 ## Build it yourself
 
