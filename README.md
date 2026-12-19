@@ -1,0 +1,99 @@
+# AH-FFB
+
+Force feedback for **Aces High III**, driven only by the flight data the game itself sends out.
+
+AH-FFB is a small free Windows program. It listens to the game's "Output flight data" stream, works out what the air is doing to the aircraft, and sends matching forces to a force feedback stick.
+
+**The one rule: nothing goes into the stick unless the game sent the data for it.**
+
+The method, the packet layout and charts from a real test flight are in [docs/AH-FFB-test-notes.pdf](docs/AH-FFB-test-notes.pdf).
+
+## What you feel
+
+| Effect | Computed from |
+|---|---|
+| Stick weight | Air density at your altitude and true airspeed |
+| G force on the pitch axis | Acceleration along the wing-normal axis |
+| Stall buffet | Angle of attack |
+| Skid lean | Side acceleration |
+| Runway rumble | On-ground state and ground speed |
+| Control lock in a fast dive | How much the aircraft answers your pull, compared with earlier in the same flight |
+
+## What it does on your computer
+
+This is the full list. The source is one file, `ah_ffb.c`, so you can check it.
+
+- **Network:** opens one UDP socket on your own machine (127.0.0.1, port 556 by default) and only receives. It never sends anything and never connects to the internet.
+- **Game:** does not read or write game memory. Does not inject anything.
+- **Stick:** takes the force feedback stick through Windows DirectInput and plays standard effects on it.
+- **Files it writes, all next to the exe:** `ah_ffb.ini` (settings), `ah_ffb.log`, `flights\` (flight recordings and debug traces), `controls_check.txt`.
+- **Game settings folder, only when you press a button:**
+  - *Check controls* reads the controller maps (`settings\*.jsm`, `*.kmp`) and lists them.
+  - *Copy controls to VR* copies each `name.jsm` to `VR_name.jsm` after backing up the old VR maps into a `_vr_backup_...` folder.
+- **Registry:** reads one value, the Steam install path, to find the game folder. Writes nothing.
+- No installer, no service, no auto-start, no updater, no telemetry.
+
+## Download and verify
+
+Releases are built from this source by GitHub Actions, not on anyone's PC. Each release has `ah_ffb.exe` and `SHA256SUMS.txt`, and the same hash is printed in the public build log for that release.
+
+To check your download in PowerShell:
+
+```powershell
+Get-FileHash .\ah_ffb.exe -Algorithm SHA256
+```
+
+The result should match `SHA256SUMS.txt`.
+
+The exe is not code-signed, so Windows SmartScreen will warn the first time. Choose **More info**, then **Run anyway**, after you have checked the hash. Or build it yourself (see below).
+
+## Setup
+
+1. In **MOZA Cockpit** (or your stick's software): force feedback mode **DirectInput**. Set the software's own spring, damper, inertia and friction to **0**. Overall strength 100.
+2. In **Aces High**: turn on **Output flight data**, address `127.0.0.1`, port `556`. Leave the game's own force feedback **off**.
+3. Start `ah_ffb.exe`. Keep your hands off the stick while it stirs once to learn its directions.
+4. Fly. The stick is nearly limp on the ground and comes alive as speed builds.
+
+## Settings
+
+Three feels: **Gentle**, **Smooth**, **Full**. Start on Gentle.
+
+| Key | Does |
+|---|---|
+| Ctrl+Alt+F | All forces off / on, from anywhere |
+| Ctrl+Alt+T | Step through the feels (1, 2 or 3 beeps) |
+| Ctrl+Alt+M | Drop a marker in the debug trace |
+
+## Hardware and care
+
+- **Tested on one stick only: a MOZA AB9 base.** Other DirectInput force feedback sticks may work. None have been tried.
+- **Full** can hold the motors near their maximum in long hard pulls. Sustained high force adds heat and wear on any force feedback base.
+- A motor guard tracks a 40 second running load and eases to 65% after a long stretch near full force.
+- There is no warranty. You run it at your own risk on your own hardware.
+
+## What it cannot do
+
+The stream does not carry these, so the app does not fake them:
+
+- Aircraft type. Every aircraft gets the same model.
+- Hits, damage and guns firing.
+- Trim, flap and gear positions.
+
+## Status
+
+One pilot, one stick, a handful of flights. Weight, G force, buffet, skid and rumble have been flown many times. The control-lock detection has been seen working in one real dive. The newest fixes (lock release, stick re-acquire in VR, controls check) are recent and lightly tested.
+
+## Build it yourself
+
+Needs mingw-w64. On Debian or Ubuntu (WSL works):
+
+```sh
+sudo apt install gcc-mingw-w64-x86-64
+sh build.sh
+```
+
+Your hash may differ from the release if your compiler version differs.
+
+## License
+
+MIT. Not affiliated with HiTech Creations or MOZA.
