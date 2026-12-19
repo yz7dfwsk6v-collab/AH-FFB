@@ -1,5 +1,7 @@
 # AH-FFB
 
+![AH-FFB](docs/banner.png)
+
 Force feedback for **Aces High III**, driven only by the flight data the game itself sends out.
 
 AH-FFB is a small free Windows program. It listens to the game's "Output flight data" stream, works out what the air is doing to the aircraft, and sends matching forces to a force feedback stick.
