@@ -6,7 +6,26 @@ AH-FFB is a small free Windows program. It listens to the game's "Output flight 
 
 **The one rule: nothing goes into the stick unless the game sent the data for it.**
 
-The method, the packet layout and charts from a real test flight are in [docs/AH-FFB-test-notes.pdf](docs/AH-FFB-test-notes.pdf).
+- **How to use it:** [docs/AH-FFB-user-guide.pdf](docs/AH-FFB-user-guide.pdf)
+- **How it works and the evidence:** [docs/AH-FFB-test-notes.pdf](docs/AH-FFB-test-notes.pdf), with charts from a real test flight
+
+## Where the data comes from
+
+Aces High can send its flight data to a UDP port. The format is described by the developer in `flightdata.txt` in the Aces High folder, and in [HiTech's 2020 forum post](https://bbs.hitechcreations.com/smf/index.php/topic,400241.0.html). Motion platforms already use this stream. AH-FFB uses the same data to drive a stick.
+
+The program was first built by capturing the packets and decoding them blind. The developer's description was found afterwards, and it matched on every field.
+
+| Field | Meaning |
+|---|---|
+| 0 | Format version (hex), currently 30309 |
+| 1 | Game clock |
+| 2 | SimType: 0 not in flight, 1 plane, 3 chute, 4 gunner, 5 attached, 6 vehicle, 7 boat, 8 object gunner, 9 amphibian. AH-FFB only acts on 1. |
+| 3, 4, 5 | Position x, y, z in feet. y is altitude. x and z are always 0. |
+| 6, 7, 8 | Velocity, ft/s |
+| 9, 10, 11 | Acceleration, ft/s² |
+| 12, 13, 14 | Roll, pitch, yaw, degrees |
+| 15, 16, 17 | Roll, pitch, yaw rates, deg/s |
+| 18, 19, 20 | Roll, pitch, yaw accelerations, deg/s² |
 
 ## What you feel
 
@@ -78,6 +97,13 @@ The stream does not carry these, so the app does not fake them:
 - Aircraft type. Every aircraft gets the same model.
 - Hits, damage and guns firing.
 - Trim, flap and gear positions.
+- Airframe load. The stick gets heavy and rough at speed, but it does not know where an airframe will fail. Treat it as feel, not as a gauge.
+
+![What the stream carries today and what more data would unlock](docs/what-more-data-would-unlock.png)
+
+## Other sticks
+
+It talks to the stick through standard DirectInput, so other force feedback sticks may work. None have been tried. If you run it on something else, please open an issue with your stick model, `ah_ffb.log` and one flight file.
 
 ## Status
 

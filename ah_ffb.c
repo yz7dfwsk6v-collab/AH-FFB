@@ -14,7 +14,9 @@
  * Network: one UDP socket bound to loopback for receiving. Nothing is ever sent.
  *
  * Packet: 21 comma-separated numbers per line, about 100 per second.
- *  [0] constant  [1] clock s  [2] in-flight  [4] alt ft  [6,7,8] velocity ft/s (7 = up)
+ * Format per the developer's flightdata.txt (Aces High folder):
+ *  [0] format version (hex 30309)  [1] clock s  [2] SimType (1 = plane)  [3,4,5] position ft (4 = altitude; 3 and 5 always 0)
+ *  [6,7,8] velocity ft/s (7 = up)
  *  [9,10,11] accel ft/s2  [12] bank  [13] pitch  [14] heading (deg)  [15-17] rates
  *
  * MIT License. See LICENSE.
