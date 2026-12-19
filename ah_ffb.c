@@ -1,25 +1,19 @@
 /*
- * AH-FFB v1.65 - Aces High III -> force feedback stick bridge
+ * AH-FFB v1.66 - Aces High III -> force feedback stick bridge, with a live panel
  *
- * Listens to the Aces High "Output flight data" stream (UDP, 127.0.0.1:556 by default),
- * works out what the air is doing to the aircraft, and plays it on a DirectInput
- * force feedback stick: stick weight from dynamic pressure, G force against the pull,
- * air damping, stall buffet, skid lean, runway rumble, and a control lock in fast dives.
+ * Reads Aces High "Output flight data" (UDP 127.0.0.1:556), rebuilds what the
+ * airframe is feeling and plays it on a DirectInput force feedback stick:
+ *   stick weight from dynamic pressure, G-load force against the pull,
+ *   air damping, stall and high-speed buffet, skid lean, ground roll rumble
+ *   and a touchdown thump.
+ * Extras: live tuning sliders, a settings profile per plane ID (automatic),
+ *   a flight recorder (flights\*.csv + logbook.csv), Ctrl+Alt+F kills forces.
  *
- * It does not read or write game memory and sends nothing to the game.
- * Two optional buttons read the game's controller map files (settings\*.jsm):
- * "Check controls" lists them, "Copy controls to VR" copies them to VR_*.jsm after a backup.
+ * One .exe, no installs: only Windows' own DirectInput, Winsock and GDI.
  *
- * One .exe, no installer. Uses only Windows' own DirectInput, Winsock, GDI and shell.
- * Network: one UDP socket bound to loopback for receiving. Nothing is ever sent.
- *
- * Packet: 21 comma-separated numbers per line, about 100 per second.
- * Format per the developer's flightdata.txt (Aces High folder):
- *  [0] format version (hex 30309)  [1] clock s  [2] SimType (1 = plane)  [3,4,5] position ft (4 = altitude; 3 and 5 always 0)
- *  [6,7,8] velocity ft/s (7 = up)
- *  [9,10,11] accel ft/s2  [12] bank  [13] pitch  [14] heading (deg)  [15-17] rates
- *
- * MIT License. See LICENSE.
+ * Packet: 21 comma-separated numbers per line, 100 Hz.
+ *  [0] id  [1] clock s  [2] in-flight  [4] alt ft  [6,7,8] velocity ft/s (7 = up)
+ *  [9,10,11] accel ft/s2  [12] bank  [13] pitch  [14] heading (deg)
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -106,14 +100,22 @@ static void ground_update(Ground *g, const Sample *s) {
 /* Which way is "pull" on this stick? Standard is: pulling raises the pitch axis value. Check it once against the
    flying (stick moves and G moves together), using changes around their running averages so a stick that rests
    off-centre cannot fool it. Decide once on strong evidence, then never change for the rest of the run. */
-typedef struct { double ybar, nbar, ev; int init, decided, pull; } PullLearn;
+typedef struct { double ybar, nbar, ys, ns, ev, evmin, evmax; int init, decided, pull; } PullLearn;
 static void pull_update(PullLearn *p, const Sample *s, double y_norm, int ground, double dt) {
+    double k;
     if (!p->pull) p->pull = 1;
-    if (p->decided || !s->flying || ground || s->mph < 120 || fabs(s->aoa) > 14) return;
-    if (!p->init) { p->ybar = y_norm; p->nbar = s->nz; p->init = 1; }
-    p->ybar += (y_norm - p->ybar) * dt / 8.0; p->nbar += (s->nz - p->nbar) * dt / 8.0;
-    p->ev += (y_norm - p->ybar) * clamp(s->nz - p->nbar, -3, 3) * dt * 10;
-    if (fabs(p->ev) > 6) { p->pull = p->ev > 0 ? 1 : -1; p->decided = 1; }
+    if (p->decided || !s->flying || ground || s->mph < 180 || fabs(s->aoa) > 12) return;
+    if (!p->init) { p->ybar = p->ys = y_norm; p->nbar = p->ns = s->nz; p->init = 1; }
+    /* v1.66: smooth both over half a second first. The aircraft answers the stick about 0.2 s late, so a fast
+       wiggle used to read as "opposite"; and below 180 mph it answers too slowly to judge at all. */
+    k = dt / 0.5; p->ys += (y_norm - p->ys) * k; p->ns += (s->nz - p->ns) * k;
+    p->ybar += (p->ys - p->ybar) * dt / 8.0; p->nbar += (p->ns - p->nbar) * dt / 8.0;
+    p->ev += (p->ys - p->ybar) * clamp(p->ns - p->nbar, -3, 3) * dt * 10;
+    if (p->ev < p->evmin) p->evmin = p->ev;
+    if (p->ev > p->evmax) p->evmax = p->ev;
+    /* standard direction is confirmed on normal evidence; reversing it needs five times as much */
+    if (p->ev > 6) { p->pull = 1; p->decided = 1; }
+    else if (p->ev < -30) { p->pull = -1; p->decided = 1; }
 }
 static void auth_reset(Auth *a) { memset(a, 0, sizeof *a); a->kref = 13; a->a = 1; a->used = 1; a->qn = 0; }
 /* d = stick deflection toward "pull", -1..+1 */
@@ -127,14 +129,20 @@ static void auth_update(Auth *a, const Sample *s, double d, int ground, double d
         a->an += (s->aoa - a->an) * 0.06 * r; a->qn += (s->q - a->qn) * 0.06 * r;
     }
     b = (int)(s->q / AUTH_QSTEP); if (b >= AUTH_NB) b = AUTH_NB - 1;
-    if (!(a->qn > 0 && fabs(d) >= 0.30 && steady < 0.12 && s->aoa < 12.5 && s->aoa > -9)) a->meas_t = 0;
-    if (a->qn > 0 && fabs(d) >= 0.30 && steady < 0.12 && s->aoa < 12.5 && s->aoa > -9) {
+    /* v1.66: measure on a pull only. Dive flaps and trim changes make you hold the stick forward in level flight,
+       and that used to read as "stick moved, nothing happened" - a false lock. A real lock is one you pull against. */
+    if (!(a->qn > 0 && d >= 0.30 && steady < 0.12 && s->aoa < 12.5 && s->aoa > -9)) a->meas_t = 0;
+    if (a->qn > 0 && d >= 0.30 && steady < 0.12 && s->aoa < 12.5 && s->aoa > -9) {
         trim = -2.0 + (a->an + 2.0) * a->qn / s->q;                         /* 1 G trim angle scales with 1/q */
         gain = (s->aoa - trim) / d;
         if (s->q > 40 && s->q < 140) {                                      /* slow-speed band: learn what full authority looks like */
             a->kref += (gain - a->kref) * (gain > a->kref ? 0.03 : 0.004) * r; a->kref = clamp(a->kref, 6, 28); a->kn++;
         }
         inst = clamp(gain / a->kref, 0, 1.15);
+        /* v1.66: a stick that is producing G is not locked, whatever the angle sums say. 2.25 G reads as at least half
+           authority, 3.5 G as full. A real lock is a hard pull that gives almost nothing (0.3 to 0.5 G in the P-38 dive). */
+        { double gf = clamp((s->nz - 1.0) / 2.5, 0, 1); if (inst < gf) inst = gf;
+          gf = clamp((s->aoa - 2.0) / 6.0, 0, 1); if (inst < gf) inst = gf; }   /* nor is a wing already at a high angle (slow, mushing) */
         a->a += (inst - a->a) * 0.08 * r; a->measuring = 1; a->meas_t += dt; a->idle_t = 0;
         if (a->meas_t < 0.5) return;                                         /* half a second of steady evidence before believing it */
         /* Lost authority at a speed where the controls worked fine earlier (or faster)? That is not a speed lock:
@@ -865,7 +873,7 @@ static void paint(HDC dc) {
     if (!fresh || !s.flying) { s.mph = s.nz = s.aoa = s.mach = 0; if (!fresh) s.alt = 0; if (s.flying == 0) s.nz = 1; }
     box(dc, 0, 0, W_CLIENT, H_CLIENT, C_BG); SetBkMode(dc, TRANSPARENT);
 
-    txt(dc, fLg, C_AMBER, 20, 14, TA_LEFT, "AH-FFB"); txt(dc, fSm, C_DIM, 132, 24, TA_LEFT, "v1.65   Aces High force feedback");
+    txt(dc, fLg, C_AMBER, 20, 14, TA_LEFT, "AH-FFB"); txt(dc, fSm, C_DIM, 132, 24, TA_LEFT, "v1.66   Aces High force feedback");
     txt(dc, fSm, stick ? C_GREEN : C_RED, W_CLIENT - 20, 12, TA_RIGHT, stick ? name : "no stick");
     txt(dc, fSm, fresh ? C_GREEN : C_DIM, W_CLIENT - 20, 30, TA_RIGHT, !sock_ok ? "port busy" : fresh ? (s.flying ? "flight data: live" : "flight data: in tower") : "waiting for Aces High...");
 
@@ -988,7 +996,7 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cmd, int show) {
     InitializeCriticalSection(&g_cs); InitCommonControlsEx(&ic);
     GetModuleFileNameA(NULL, g_dir, MAX_PATH); p = strrchr(g_dir, '\\'); if (p) p[1] = 0;
     snprintf(g_ini, sizeof g_ini, "%sah_ffb.ini", g_dir); snprintf(lp, sizeof lp, "%sah_ffb.log", g_dir);
-    g_log = fopen(lp, "w"); LOG("AH-FFB v1.65\n");
+    g_log = fopen(lp, "w"); LOG("AH-FFB v1.66\n");
     g_port = GetPrivateProfileIntA("ffb", "port", 556, g_ini); g_selftest = GetPrivateProfileIntA("ffb", "selftest", 1, g_ini);
     g_record = GetPrivateProfileIntA("app", "record", 1, g_ini);
     cfg_load(&g_cfg); strcpy(g_st.msg, "Starting..."); g_st.max_g = g_st.min_g = 1;
@@ -1032,8 +1040,8 @@ int main(int argc, char **argv) {
         if (!p) continue;
         s = parse_line(p); if (!s.ok) continue; if (t0 < 0) t0 = s.t;
         ground_update(&g, &s);
-        if (!pl.decided) { pull_update(&pl, &s, (sy - 32767.0) / 32767.0, g.on, 0.01); if (pl.decided) printf("pull decided %+d at t=%.1f\n", pl.pull, s.t - t0); }
-        if (s.flying) auth_update(&au, &s, (sy - 32767.0) / 32767.0, g.on, 0.01); else auth_reset(&au);
+        if (!pl.decided) { pull_update(&pl, &s, (sy - 32767.0) / 32767.0, g.on, 0.01); if (pl.decided) printf("pull decided %+d at t=%.1f (ev min %.1f max %.1f)\n", pl.pull, s.t - t0, pl.evmin, pl.evmax); }
+        if (s.flying) auth_update(&au, &s, (pl.pull ? pl.pull : 1) * (sy - 32767.0) / 32767.0, g.on, 0.01); else auth_reset(&au);
         target(&c, &s, &g, &au, 1, &t); n++;
         if (s.flying && !g.on && s.mph > 120) { i = (int)(s.mph / 50); if (i > 7) i = 7; sum[i] += au.used; cnt[i]++; }
         if (s.flying && s.t - lastp >= (argc > 3 ? atof(argv[3]) : 1e9)) { lastp = s.t;
