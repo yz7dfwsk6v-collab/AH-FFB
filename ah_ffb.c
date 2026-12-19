@@ -1,19 +1,25 @@
 /*
- * AH-FFB v1.66 - Aces High III -> force feedback stick bridge, with a live panel
+ * AH-FFB v1.66 - Aces High III -> force feedback stick bridge
  *
- * Reads Aces High "Output flight data" (UDP 127.0.0.1:556), rebuilds what the
- * airframe is feeling and plays it on a DirectInput force feedback stick:
- *   stick weight from dynamic pressure, G-load force against the pull,
- *   air damping, stall and high-speed buffet, skid lean, ground roll rumble
- *   and a touchdown thump.
- * Extras: live tuning sliders, a settings profile per plane ID (automatic),
- *   a flight recorder (flights\*.csv + logbook.csv), Ctrl+Alt+F kills forces.
+ * Listens to the Aces High "Output flight data" stream (UDP, 127.0.0.1:556 by default),
+ * works out what the air is doing to the aircraft, and plays it on a DirectInput
+ * force feedback stick: stick weight from dynamic pressure, G force against the pull,
+ * air damping, stall buffet, skid lean, runway rumble, and a control lock in fast dives.
  *
- * One .exe, no installs: only Windows' own DirectInput, Winsock and GDI.
+ * It does not read or write game memory and sends nothing to the game.
+ * Two optional buttons read the game's controller map files (settings\*.jsm):
+ * "Check controls" lists them, "Copy controls to VR" copies them to VR_*.jsm after a backup.
  *
- * Packet: 21 comma-separated numbers per line, 100 Hz.
- *  [0] id  [1] clock s  [2] in-flight  [4] alt ft  [6,7,8] velocity ft/s (7 = up)
- *  [9,10,11] accel ft/s2  [12] bank  [13] pitch  [14] heading (deg)
+ * One .exe, no installer. Uses only Windows' own DirectInput, Winsock, GDI and shell.
+ * Network: one UDP socket bound to loopback for receiving. Nothing is ever sent.
+ *
+ * Packet: 21 comma-separated numbers per line, about 100 per second.
+ * Format per the developer's flightdata.txt (Aces High folder):
+ *  [0] format version (hex 30309)  [1] clock s  [2] SimType (1 = plane)  [3,4,5] position ft (4 = altitude; 3 and 5 always 0)
+ *  [6,7,8] velocity ft/s (7 = up)
+ *  [9,10,11] accel ft/s2  [12] bank  [13] pitch  [14] heading (deg)  [15-17] rates
+ *
+ * MIT License. See LICENSE.
  */
 #include <stdio.h>
 #include <stdlib.h>
