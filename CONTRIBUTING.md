@@ -1,8 +1,26 @@
 # How this project is run
 
-Two rules. They apply to every change and every release, including the maintainer's own.
+Three rules. They apply to every change and every release, including the maintainer's own.
 
-## 1. Sources
+## 1. The one rule: what may move the stick
+
+Nothing goes into the stick unless the game sends the data for it.
+
+**Release builds**
+
+- A force may depend only on the flight data stream and on the stick's own position. Quantities worked out from the stream itself (airspeed, G, angle of attack, Mach, the control lock) count.
+- Nothing that leans on outside numbers may move the stick: no wiki or manual tables, no calibration flights, no loadout or fuel profiles, no counting of the pilot's button presses, no estimates of things the game does not send (weight, fuel, flaps, trim, damage).
+
+**Developer builds**
+
+- Estimates and experiments live here. They are logged and shown, and marked as estimates. They do not move the stick.
+- Developer builds are labelled as such in the window, the log and the file name, come from their own branch, and are never published as a release.
+
+**Promotion**
+
+An estimate moves into a release only when the game itself starts sending that value.
+
+## 2. Sources
 
 Anything this project publishes about a real aircraft, or about how the game behaves, has to be checkable by a reader.
 
@@ -31,7 +49,7 @@ Any figure worked out here (a conversion, a rate, a weight) is marked as our own
 
 When a game figure is set beside a real one, state the conditions of both (weight, power, flaps, indicated or true airspeed). If they differ, say the comparison is not exact.
 
-## 2. Releases
+## 3. Releases
 
 Nothing goes to `main`, and nothing is released, until every line is done:
 
