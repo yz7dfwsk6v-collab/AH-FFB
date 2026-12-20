@@ -28,6 +28,17 @@
 #include <ctype.h>
 
 #define D2R 0.017453292519943295
+/* Build name, written at the top of every log. A developer build (-DAHFFB_DEV) only adds logging:
+   the debug trace starts switched on, and a second file records what the lock logic decided on every tick.
+   It never changes a force. */
+#ifndef AHFFB_BUILD
+#define AHFFB_BUILD "v1.66"
+#endif
+#ifdef AHFFB_DEV
+#define DEV_ON 1
+#else
+#define DEV_ON 0
+#endif
 typedef struct {
     double master, q_ref, min_s, max_s, roll_ratio, g_gain, smooth;
     double damper, aoa_start, aoa_full, buffet, mach_start, mach_full;
@@ -346,8 +357,11 @@ static int ck_report(const char *dir, char files[][300], int nf, const char *out
 /* ------------------------------------------------------------ shared state */
 static CRITICAL_SECTION g_cs;
 static HWND g_wnd, g_hid;   /* g_hid: hidden window owned by the worker thread, for DirectInput */
-static volatile int g_run = 1, g_forces = 1, g_recal = 0, g_record = 1, g_trace = 0, g_mark = 0;
+static volatile int g_run = 1, g_forces = 1, g_recal = 0, g_record = 1, g_trace = DEV_ON, g_mark = 0;
 static volatile long g_trace_n = 0;
+#define ID_MARKSTK 290                     /* command id: marker dropped from the stick button */
+static volatile int g_mbtn = -1;           /* developer build: stick button that drops a marker (-1 = none) */
+static volatile unsigned char g_btns[128]; /* last button states read from the stick */
 static Cfg g_cfg;                    /* live settings (GUI writes, worker reads) */
 static int g_port = 556, g_selftest = 1;
 static struct {
@@ -515,7 +529,7 @@ static int read_pos(LONG *x, LONG *y) {
     if (FAILED(hr)) { IDirectInputDevice8_Acquire(g_dev); IDirectInputDevice8_Poll(g_dev); hr = IDirectInputDevice8_GetDeviceState(g_dev, sizeof js, &js); }
     g_read_hr = hr;
     if (FAILED(hr)) return 0;
-    *x = js.lX; *y = js.lY; return 1;
+    *x = js.lX; *y = js.lY; { int i; for (i = 0; i < 128; i++) g_btns[i] = js.rgbButtons[i]; } return 1;
 }
 static void set_spring(double k) { int i; for (i = 0; i < 2; i++) spr[i].lPositiveCoefficient = spr[i].lNegativeCoefficient = (LONG)(k * DI_FFNOMINALMAX); upd(fS, &eS); }
 /* gentle startup: ease the stick to centre, stir it once in a slow circle, and learn from the
@@ -584,8 +598,21 @@ static void rec_stop(const Sample *last, const char *how) {
 
 /* ------------------------------------------------------------ debug trace: every raw packet, untouched */
 static FILE *g_tr; static int g_tr_mark;
+static FILE *g_sf;   /* developer build: one row per tick of what the lock logic saw and decided, and what was sent to the stick */
 static void trace_open(void) {
     char p[MAX_PATH], n[64]; time_t now = time(NULL);
+    if (DEV_ON) {
+        snprintf(p, sizeof p, "%sflights", g_dir); CreateDirectoryA(p, NULL);
+        strftime(n, sizeof n, "state_%Y%m%d_%H%M%S.csv", localtime(&now));
+        snprintf(p, sizeof p, "%sflights\\%s", g_dir, n);
+        if ((g_sf = fopen(p, "w"))) {
+            fprintf(g_sf, "# AH-FFB " AHFFB_BUILD "  developer capture. pc_ms matches the trace file started at the same second.\n");
+            fprintf(g_sf, "pc_ms,mark,game_t,flying,ground,mph,alt_ft,mach,q,g,aoa,stick_x,stick_y,stick_read_ok,pull_dir,pull_decided,pull_evidence,stick_pull,"
+                          "auth_used,auth_raw,measuring,meas_s,low_s,idle_s,kref,trim_aoa,trim_q,elevator_dead,lock,why,"
+                          "tier,forces_on,motor_guard,motor_heat,out_spring_roll,out_spring_pitch,out_damp,out_damp_pitch,out_shake,out_shake_period_us,out_skid,out_gforce,buttons_hex\n");
+        }
+        LOG("State file started: %s\n", n);
+    }
     snprintf(p, sizeof p, "%sflights", g_dir); CreateDirectoryA(p, NULL);
     strftime(n, sizeof n, "trace_%Y%m%d_%H%M%S.csv", localtime(&now));
     snprintf(p, sizeof p, "%sflights\\%s", g_dir, n);
@@ -593,7 +620,19 @@ static void trace_open(void) {
     if (g_tr) fprintf(g_tr, "pc_ms,mark,stick_x,stick_y,weight,g_force,shake,skid,ground,f0,f1,f2,f3,f4,f5,f6,f7,f8,f9,f10,f11,f12,f13,f14,f15,f16,f17,f18,f19,f20\n");
     LOG("Trace started: %s\n", n);
 }
-static void trace_close(void) { if (g_tr) { fclose(g_tr); g_tr = NULL; LOG("Trace stopped: %ld packets\n", g_trace_n); } }
+static void trace_close(void) { if (g_sf) { fclose(g_sf); g_sf = NULL; } if (g_tr) { fclose(g_tr); g_tr = NULL; LOG("Trace stopped: %ld packets\n", g_trace_n); } }
+/* why the authority figure is what it is, in the same order auth_update decides it */
+static const char *auth_why(const Auth *a, const Sample *s, int ground, int have_stick) {
+    if (!have_stick) return "no-stick-reading";
+    if (!s->flying) return "not-flying";
+    if (ground) return "on-ground";
+    if (s->mph < 100 || s->q < 15) return "too-slow-to-judge";
+    if (fabs(s->aoa) > 25) return "aoa-out-of-range";
+    if (a->measuring) return a->meas_t < 0.5 ? "pulling-waiting-half-second" : a->dead ? "pulling-elevator-dead" : "pulling-measured";
+    if (a->dead) return "elevator-dead";
+    if (a->qn <= 0) return "no-trim-reading-yet";
+    return a->idle_t > 1.0 ? "no-pull-letting-go" : "no-pull-holding-last";
+}
 static void trace_line(const char *line, int len, LONG x, LONG y, const Feel *f, int ground) {
     if (!g_tr || len < 10) return;
     fprintf(g_tr, "%lu,%d,%ld,%ld,%.3f,%.3f,%.3f,%.3f,%d,%.*s\n", (unsigned long)GetTickCount(), g_tr_mark, (long)x, (long)y, f->pitch, f->bob, f->buf_mag, f->skid, ground, len, line);
@@ -605,7 +644,7 @@ static DWORD WINAPI worker(LPVOID arg) {
     SOCKET sk; struct sockaddr_in a; u_long nb = 1; WSADATA w; char buf[4096];
     Sample cur, prev; Feel t, f; Ground gr; Auth au; PullLearn pl; Cfg c; double dstick = 0; DWORD last_data = 0, last_try = 0, last_log = 0; int was_flying = 0;
     double heat = 0, guard = 1.0; int resting = 0;
-    LONG lastv[8] = {0}, sx = 32767, sy = 32767; int fails = 0, rd_ok = 1, rd_bad = 0, kicks = 0, was_fl2 = 0; DWORD kick = 0, last_wd = 0; WNDCLASSA hc; (void)arg;
+    LONG lastv[8] = {0}, outv[8] = {0}, sx = 32767, sy = 32767; int fails = 0, rd_ok = 1, rd_bad = 0, kicks = 0, was_fl2 = 0; DWORD kick = 0, last_wd = 0; WNDCLASSA hc; (void)arg;
     memset(&hc, 0, sizeof hc); hc.lpfnWndProc = DefWindowProcA; hc.hInstance = GetModuleHandleA(NULL); hc.lpszClassName = "ahffb15w";
     RegisterClassA(&hc); g_hid = CreateWindowA("ahffb15w", "", WS_OVERLAPPED, 0, 0, 10, 10, NULL, NULL, hc.hInstance, NULL);
     memset(&cur, 0, sizeof cur); memset(&prev, 0, sizeof prev); memset(&f, 0, sizeof f); memset(&gr, 0, sizeof gr); f.buf_hz = 11; auth_reset(&au); memset(&pl, 0, sizeof pl); pl.pull = 1;
@@ -690,7 +729,7 @@ static DWORD WINAPI worker(LPVOID arg) {
             if (v[3] != lastv[3] || (v[3] && v[4] != lastv[4])) { per.dwMagnitude = (DWORD)v[3]; per.dwPeriod = (DWORD)v[4]; ok &= upd(fB, &eB); }
             if (v[5] != lastv[5]) { cfK.lMagnitude = v[5]; ok &= upd(fK, &eK); }
             if (v[6] != lastv[6]) { cfG.lMagnitude = v[6]; ok &= upd(fG, &eG); }
-            memcpy(lastv, v, sizeof lastv);
+            memcpy(lastv, v, sizeof lastv); memcpy(outv, v, sizeof outv);
             if (!ok) { if (reacquire_all()) { ok = 1; LOG("  stick taken back from the game\n"); } memset(lastv, 0x7f, sizeof lastv); kick = GetTickCount(); kicks = 0; }
             if (fresh && cur.flying && !was_fl2) { kick = GetTickCount(); kicks = 0; }      /* just entered the cockpit */
             was_fl2 = fresh && cur.flying;
@@ -701,6 +740,17 @@ static DWORD WINAPI worker(LPVOID arg) {
             fails = ok ? 0 : fails + 1;
             if (fails > 15) { fails = 0; set_msg("Lost the stick - reconnecting..."); stick_close(); last_try = GetTickCount(); }
         }
+
+        if (DEV_ON) { static int mprev; int dn = g_dev && rd_ok && g_mbtn >= 0 && g_mbtn < 128 && (g_btns[g_mbtn] & 0x80);
+            if (dn && !mprev) PostMessageA(g_wnd, WM_COMMAND, ID_MARKSTK, 0);
+            mprev = dn; }
+        if (g_sf && fresh)
+            fprintf(g_sf, "%lu,%d,%.2f,%d,%d,%.1f,%.0f,%.3f,%.1f,%.2f,%.2f,%ld,%ld,%d,%d,%d,%.2f,%.3f,%.3f,%.3f,%d,%.2f,%.2f,%.2f,%.2f,%.2f,%.1f,%d,%.3f,%s,%d,%d,%.2f,%.3f,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%08lx\n",
+                (unsigned long)GetTickCount(), g_mark, cur.t, cur.flying, gr.on, cur.mph, cur.alt, cur.mach, cur.q, cur.nz, cur.aoa, (long)sx, (long)sy, g_dev ? rd_ok : -1,
+                pull, pl.decided, pl.ev, dstick, au.used, au.a, au.measuring, au.meas_t, au.low, au.idle_t, au.kref, au.an, au.qn, au.dead, t.comp,
+                auth_why(&au, &cur, gr.on, g_dev && rd_ok), g_tier, (int)g_forces, guard, heat,
+                (long)outv[0], (long)outv[1], (long)outv[2], (long)outv[7], (long)outv[3], (long)outv[4], (long)outv[5], (long)outv[6],
+                (unsigned long)({ unsigned long m_ = 0; int i_; for (i_ = 0; i_ < 32; i_++) if (g_btns[i_] & 0x80) m_ |= 1ul << i_; m_; }));
 
         /* sortie tracking + recorder */
         {
@@ -725,6 +775,7 @@ static DWORD WINAPI worker(LPVOID arg) {
         }
         if (fresh && cur.flying && GetTickCount() - last_log > 1000) {
             last_log = GetTickCount();
+            if (g_sf) { fflush(g_sf); if (g_tr) fflush(g_tr); }
             LOG("  id %d %3.0f mph %5.0f ft %+4.1f G AoA %+5.1f M %.2f stick %+.2f auth %3.0f%%%s %s| weight %3.0f%% G-force %+3.0f%% roll %3.0f%% damp %2.0f%% shake %2.0f%% skid %+3.0f%%\n",
                 cur.id, cur.mph, cur.alt, cur.nz, cur.aoa, cur.mach, dstick, au.used * 100, au.measuring ? "*" : " ", au.dead ? "DEAD-ELEVATOR " : gr.on ? "GND " : "", f.pitch*100, f.bob*100, f.roll*100, f.damp*100, f.buf_mag*100, f.skid*100);
         }
@@ -930,7 +981,9 @@ static void paint(HDC dc) {
 
     txt(dc, fSm, C_DIM, 20, 464, TA_LEFT, "FEEL  -  pick one. Ctrl+Alt+T steps through them from the cockpit (1, 2 or 3 beeps).");
     txt(dc, fSm, C_TEXT, 20, 540, TA_LEFT, TIER_DESC[g_tier]);
-    if (g_trace) { snprintf(b, sizeof b, "TRACE ON   %ld packets saved   marker %d      Ctrl+Alt+M = drop a marker from the cockpit", g_trace_n, g_mark); txt(dc, fSm, C_AMBER, 20, H_CLIENT - 24, TA_LEFT, b); }
+    if (g_trace && DEV_ON && g_mbtn >= 0) { snprintf(b, sizeof b, "TRACE ON   %ld packets saved   marker %d      marker = stick button %d", g_trace_n, g_mark, g_mbtn + 1); txt(dc, fSm, C_AMBER, 20, H_CLIENT - 24, TA_LEFT, b); }
+    else if (g_trace && DEV_ON) { snprintf(b, sizeof b, "TRACE ON   %ld packets   marker %d   hold a stick button + click Drop marker to set it", g_trace_n, g_mark); txt(dc, fSm, C_AMBER, 20, H_CLIENT - 24, TA_LEFT, b); }
+    else if (g_trace) { snprintf(b, sizeof b, "TRACE ON   %ld packets saved   marker %d      Ctrl+Alt+M = drop a marker from the cockpit", g_trace_n, g_mark); txt(dc, fSm, C_AMBER, 20, H_CLIENT - 24, TA_LEFT, b); }
     else txt(dc, fSm, C_DIM, 20, H_CLIENT - 24, TA_LEFT, "Ctrl+Alt+F = forces off/on from anywhere, even in the cockpit.   Log: ah_ffb.log");
 }
 
@@ -949,6 +1002,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
           g_chk_top = CreateWindowA("BUTTON", "Always on top", WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX, 20, y + 40, 140, 22, h, (HMENU)ID_TOP, hi, NULL);
           g_chk_rec = CreateWindowA("BUTTON", "Record every flight", WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX, 170, y + 40, 170, 22, h, (HMENU)ID_REC, hi, NULL);
           g_chk_trace = CreateWindowA("BUTTON", "Debug trace", WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX, 350, y + 40, 110, 22, h, (HMENU)ID_TRACE, hi, NULL);
+          if (g_trace) SendMessageA(g_chk_trace, BM_SETCHECK, BST_CHECKED, 0);
           CreateWindowA("BUTTON", "Copy controls to VR", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 466, y + 38, 154, 26, h, (HMENU)ID_VRCOPY, hi, NULL); }
         { HWND ch = GetWindow(h, GW_CHILD); while (ch) { SendMessageA(ch, WM_SETFONT, (WPARAM)fSm, TRUE); ch = GetWindow(ch, GW_HWNDNEXT); } }
         SendMessageA(g_chk_rec, BM_SETCHECK, g_record ? BST_CHECKED : BST_UNCHECKED, 0);
@@ -977,7 +1031,13 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         case ID_FOLDER: { char p[MAX_PATH]; snprintf(p, sizeof p, "%sflights", g_dir); CreateDirectoryA(p, NULL); ShellExecuteA(h, "open", p, NULL, NULL, SW_SHOWNORMAL); break; }
         case ID_TOP: { int on = SendMessageA(g_chk_top, BM_GETCHECK, 0, 0) == BST_CHECKED; SetWindowPos(h, on ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE); WritePrivateProfileStringA("app", "ontop", on ? "1" : "0", g_ini); break; }
         case ID_TRACE: g_trace = SendMessageA(g_chk_trace, BM_GETCHECK, 0, 0) == BST_CHECKED; break;
-        case ID_MARK: g_mark++; LOG("Marker %d\n", g_mark); Beep(1200, 80); break;
+        case ID_MARK:
+            if (DEV_ON) { int i, hit = -1; char m[96];      /* hold a stick button while clicking: that button becomes the marker button */
+                for (i = 0; i < 128; i++) if (g_btns[i] & 0x80) { hit = i; break; }
+                if (hit >= 0) { g_mbtn = hit; snprintf(m, sizeof m, "%d", hit); WritePrivateProfileStringA("app", "marker_button", m, g_ini);
+                    snprintf(m, sizeof m, "Marker button set: stick button %d", hit + 1); set_msg(m); Beep(1200, 80); Beep(1600, 80); break; } }
+            g_mark++; LOG("Marker %d\n", g_mark); Beep(1200, 80); break;
+        case ID_MARKSTK: g_mark++; LOG("Marker %d (stick button %d)\n", g_mark, g_mbtn + 1); Beep(1200, 80); break;
         case ID_REC: g_record = SendMessageA(g_chk_rec, BM_GETCHECK, 0, 0) == BST_CHECKED; WritePrivateProfileStringA("app", "record", g_record ? "1" : "0", g_ini); break;
         }
         SetFocus(h); return 0;
@@ -1002,16 +1062,18 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cmd, int show) {
     InitializeCriticalSection(&g_cs); InitCommonControlsEx(&ic);
     GetModuleFileNameA(NULL, g_dir, MAX_PATH); p = strrchr(g_dir, '\\'); if (p) p[1] = 0;
     snprintf(g_ini, sizeof g_ini, "%sah_ffb.ini", g_dir); snprintf(lp, sizeof lp, "%sah_ffb.log", g_dir);
-    g_log = fopen(lp, "w"); LOG("AH-FFB v1.66\n");
+    g_log = fopen(lp, DEV_ON ? "a" : "w");
+    { char d[40]; time_t now = time(NULL); strftime(d, sizeof d, "%Y-%m-%d %H:%M:%S", localtime(&now)); LOG(DEV_ON ? "\n==== AH-FFB " AHFFB_BUILD "  started %s ====\n" : "AH-FFB " AHFFB_BUILD "\n", d); }
     g_port = GetPrivateProfileIntA("ffb", "port", 556, g_ini); g_selftest = GetPrivateProfileIntA("ffb", "selftest", 1, g_ini);
     g_record = GetPrivateProfileIntA("app", "record", 1, g_ini);
+    if (DEV_ON) g_mbtn = GetPrivateProfileIntA("app", "marker_button", -1, g_ini);
     cfg_load(&g_cfg); strcpy(g_st.msg, "Starting..."); g_st.max_g = g_st.min_g = 1;
 
     fSm = mkfont(14, 0); fMd = mkfont(16, 0); fLg = mkfont(28, 1); fXl = mkfont(36, 1); brBg = CreateSolidBrush(C_BG);
     memset(&wc, 0, sizeof wc); wc.lpfnWndProc = wndproc; wc.hInstance = hi; wc.lpszClassName = "ahffb15"; wc.hCursor = LoadCursor(NULL, IDC_ARROW); wc.hbrBackground = brBg;
     wc.hIcon = LoadIcon(NULL, IDI_APPLICATION);
     RegisterClassA(&wc); AdjustWindowRect(&r, style, FALSE);
-    g_wnd = CreateWindowA("ahffb15", "AH-FFB  -  Aces High force feedback", style, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, NULL, NULL, hi, NULL);
+    g_wnd = CreateWindowA("ahffb15", DEV_ON ? "AH-FFB  " AHFFB_BUILD "  -  DEVELOPER BUILD, not a release" : "AH-FFB  -  Aces High force feedback", style, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, NULL, NULL, hi, NULL);
     if (FAILED(DirectInput8Create(hi, DIRECTINPUT_VERSION, &IID_IDirectInput8A, (void**)&g_di, NULL))) { MessageBoxA(NULL, "DirectInput is not available.", "AH-FFB", MB_ICONERROR); return 1; }
     ShowWindow(g_wnd, show); UpdateWindow(g_wnd);
     if (!GetPrivateProfileIntA("app", "full_warned", 0, g_ini)) {
