@@ -598,12 +598,14 @@ static void rec_stop(const Sample *last, const char *how) {
 
 /* ------------------------------------------------------------ debug trace: every raw packet, untouched */
 static FILE *g_tr; static int g_tr_mark;
+static char g_tr_name[64], g_sf_name[64];   /* names of the trace and state files open right now */
 static FILE *g_sf;   /* developer build: one row per tick of what the lock logic saw and decided, and what was sent to the stick */
 static void trace_open(void) {
     char p[MAX_PATH], n[64]; time_t now = time(NULL);
     if (DEV_ON) {
         snprintf(p, sizeof p, "%sflights", g_dir); CreateDirectoryA(p, NULL);
         strftime(n, sizeof n, "state_%Y%m%d_%H%M%S.csv", localtime(&now));
+        strcpy(g_sf_name, n);
         snprintf(p, sizeof p, "%sflights\\%s", g_dir, n);
         if ((g_sf = fopen(p, "w"))) {
             fprintf(g_sf, "# AH-FFB " AHFFB_BUILD "  developer capture. pc_ms matches the trace file started at the same second.\n");
@@ -615,12 +617,13 @@ static void trace_open(void) {
     }
     snprintf(p, sizeof p, "%sflights", g_dir); CreateDirectoryA(p, NULL);
     strftime(n, sizeof n, "trace_%Y%m%d_%H%M%S.csv", localtime(&now));
+    strcpy(g_tr_name, n);
     snprintf(p, sizeof p, "%sflights\\%s", g_dir, n);
     g_tr = fopen(p, "w"); g_trace_n = 0; g_tr_mark = g_mark;
     if (g_tr) fprintf(g_tr, "pc_ms,mark,stick_x,stick_y,weight,g_force,shake,skid,ground,f0,f1,f2,f3,f4,f5,f6,f7,f8,f9,f10,f11,f12,f13,f14,f15,f16,f17,f18,f19,f20\n");
     LOG("Trace started: %s\n", n);
 }
-static void trace_close(void) { if (g_sf) { fclose(g_sf); g_sf = NULL; } if (g_tr) { fclose(g_tr); g_tr = NULL; LOG("Trace stopped: %ld packets\n", g_trace_n); } }
+static void trace_close(void) { if (g_sf) { fclose(g_sf); g_sf = NULL; g_sf_name[0] = 0; } if (g_tr) { g_tr_name[0] = 0; fclose(g_tr); g_tr = NULL; LOG("Trace stopped: %ld packets\n", g_trace_n); } }
 /* why the authority figure is what it is, in the same order auth_update decides it */
 static const char *auth_why(const Auth *a, const Sample *s, int ground, int have_stick) {
     if (!have_stick) return "no-stick-reading";
@@ -638,6 +641,81 @@ static void trace_line(const char *line, int len, LONG x, LONG y, const Feel *f,
     fprintf(g_tr, "%lu,%d,%ld,%ld,%.3f,%.3f,%.3f,%.3f,%d,%.*s\n", (unsigned long)GetTickCount(), g_tr_mark, (long)x, (long)y, f->pitch, f->bob, f->buf_mag, f->skid, ground, len, line);
     g_trace_n++;
 }
+
+/* ------------------------------------------------------------ developer build: send finished sorties to GitHub
+   Uses the Git already installed and signed in on this PC, so the app stores no credential and opens no
+   network connection of its own. Nothing here exists in a release build. It runs on its own thread and never
+   touches a force. The flights folder becomes a Git folder pointing at the repository named in ah_ffb.ini:
+       [upload]
+       repo=https://github.com/<owner>/<private repository>.git
+   Without that line (and without an existing flights\.git) the uploader stays off. */
+#ifdef AHFFB_DEV
+static HANDLE g_up_ev;
+static void up_request(void) { if (g_up_ev) SetEvent(g_up_ev); }
+/* run "git <args>" in the flights folder, hidden, output appended to upload.log. Returns its exit code,
+   -1 if Git could not be started, -2 if it ran past the time limit and was stopped. */
+static int up_run(const char *args, DWORD limit_ms) {
+    char cmd[1200], dir[MAX_PATH], lg[MAX_PATH]; STARTUPINFOA si; PROCESS_INFORMATION pi; SECURITY_ATTRIBUTES sa; HANDLE out; DWORD code = 0, w;
+    snprintf(cmd, sizeof cmd, "git %s", args); snprintf(dir, sizeof dir, "%sflights", g_dir); snprintf(lg, sizeof lg, "%supload.log", g_dir);
+    memset(&sa, 0, sizeof sa); sa.nLength = sizeof sa; sa.bInheritHandle = TRUE;
+    out = CreateFileA(lg, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (out != INVALID_HANDLE_VALUE) { char h[1300]; DWORD n; snprintf(h, sizeof h, "\r\n> %s\r\n", cmd); WriteFile(out, h, (DWORD)strlen(h), &n, NULL); }
+    memset(&si, 0, sizeof si); si.cb = sizeof si; si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdOutput = si.hStdError = out != INVALID_HANDLE_VALUE ? out : NULL; si.hStdInput = NULL;
+    if (!CreateProcessA(NULL, cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, dir, &si, &pi)) { if (out != INVALID_HANDLE_VALUE) CloseHandle(out); return -1; }
+    w = WaitForSingleObject(pi.hProcess, limit_ms);
+    if (w != WAIT_OBJECT_0) { TerminateProcess(pi.hProcess, 1); code = (DWORD)-2; } else GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread); CloseHandle(pi.hProcess); if (out != INVALID_HANDLE_VALUE) CloseHandle(out);
+    return (int)code;
+}
+static DWORD WINAPI up_thread(LPVOID arg) {
+    char fl[MAX_PATH], p[MAX_PATH], q[MAX_PATH], url[300], cmd[900]; int told = 0, rc; (void)arg;
+    snprintf(fl, sizeof fl, "%sflights", g_dir);
+    SetEnvironmentVariableA("GIT_TERMINAL_PROMPT", "0");            /* never sit waiting for a typed password */
+    for (;;) {
+        WaitForSingleObject(g_up_ev, INFINITE);
+        if (!g_run) break;
+        Sleep(1500);                                                 /* let the worker finish closing the sortie's files */
+        CreateDirectoryA(fl, NULL);
+        snprintf(p, sizeof p, "%s\\.git", fl);
+        if (GetFileAttributesA(p) == INVALID_FILE_ATTRIBUTES) {      /* flights is not a Git folder yet: set it up from the ini, once */
+            GetPrivateProfileStringA("upload", "repo", "", url, sizeof url, g_ini);
+            if (!url[0] || strchr(url, '"')) { if (!told) { told = 1; LOG("Upload: off (no [upload] repo= line in ah_ffb.ini)\n"); } continue; }
+            if ((rc = up_run("init", 60000)) != 0) { LOG("Upload: could not start Git (%d). Is Git installed?\n", rc); continue; }
+            up_run("symbolic-ref HEAD refs/heads/main", 60000);
+            snprintf(cmd, sizeof cmd, "remote add origin \"%s\"", url); up_run(cmd, 60000);
+            LOG("Upload: flights folder linked to %s\n", url);
+        }
+        /* leave out the files still being written, and anything too big for GitHub (100 MB limit per file) */
+        { WIN32_FIND_DATAA fd; HANDLE h; FILE *ex; char a[64], b[64], c[64];
+          EnterCriticalSection(&g_cs); strcpy(a, g_tr_name); strcpy(b, g_sf_name); strcpy(c, g_rec ? g_rec_name : ""); LeaveCriticalSection(&g_cs);
+          snprintf(p, sizeof p, "%s\\.git\\info", fl); CreateDirectoryA(p, NULL);
+          snprintf(p, sizeof p, "%s\\.git\\info\\exclude", fl);
+          if ((ex = fopen(p, "w"))) {
+              if (a[0]) fprintf(ex, "/%s\n", a);
+              if (b[0]) fprintf(ex, "/%s\n", b);
+              if (c[0]) fprintf(ex, "/%s\n", c);
+              snprintf(q, sizeof q, "%s\\*", fl);
+              if ((h = FindFirstFileA(q, &fd)) != INVALID_HANDLE_VALUE) {
+                  do { if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && (fd.nFileSizeHigh || fd.nFileSizeLow > 95u * 1024u * 1024u)) { fprintf(ex, "/%s\n", fd.cFileName); LOG("Upload: %s is over 95 MB and is left out\n", fd.cFileName); } } while (FindNextFileA(h, &fd));
+                  FindClose(h); }
+              fclose(ex); } }
+        snprintf(p, sizeof p, "%sah_ffb.log", g_dir); snprintf(q, sizeof q, "%s\\ah_ffb.log", fl); CopyFileA(p, q, FALSE);
+        if ((rc = up_run("add -A", 300000)) != 0) { LOG("Upload: failed at add (%d), see upload.log\n", rc); continue; }
+        if (up_run("diff --cached --quiet", 60000) != 0) {           /* something new to send */
+            rc = up_run("-c user.name=\"AH-FFB developer build\" -c user.email=ah-ffb@users.noreply.github.com commit -q -m \"Sorties from " AHFFB_BUILD "\"", 120000);
+            if (rc != 0) { LOG("Upload: failed at commit (%d), see upload.log\n", rc); continue; }
+        }
+        /* if the repository already holds something (a README, or sorties sent from another PC), put ours on top of it */
+        if (up_run("-c user.name=\"AH-FFB developer build\" -c user.email=ah-ffb@users.noreply.github.com pull -q --rebase origin main", 10 * 60000) != 0) up_run("rebase --abort", 60000);
+        rc = up_run("push -u origin HEAD", 30 * 60000);
+        if (rc == 0) LOG("Upload: sent to GitHub\n"); else LOG("Upload: push failed (%d), will try again after the next sortie. See upload.log\n", rc);
+    }
+    return 0;
+}
+#else
+static void up_request(void) { }
+#endif
 
 /* ------------------------------------------------------------ worker */
 static DWORD WINAPI worker(LPVOID arg) {
@@ -769,7 +847,7 @@ static DWORD WINAPI worker(LPVOID arg) {
             LeaveCriticalSection(&g_cs);
             if (start && g_record) rec_start(&cur);
             if (flying && g_rec) rec_row(&cur, &f, gr.on, dstick, ((double)sx - 32767.0) / 32767.0, &au);
-            if (how) rec_stop(&prev, how);
+            if (how) { rec_stop(&prev, how); if (DEV_ON) { EnterCriticalSection(&g_cs); trace_close(); LeaveCriticalSection(&g_cs); up_request(); } }
             if (flying) prev = cur;
             was_flying = flying; (void)was_flying;
         }
@@ -1086,8 +1164,12 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE hp, LPSTR cmd, int show) {
         WritePrivateProfileStringA("app", "full_warned", "1", g_ini);
     }
     th = CreateThread(NULL, 0, worker, NULL, 0, NULL);
+#ifdef AHFFB_DEV
+    g_up_ev = CreateEventA(NULL, FALSE, FALSE, NULL); CreateThread(NULL, 0, up_thread, NULL, 0, NULL);
+    up_request();                                                    /* send anything left over from last time */
+#endif
     while (GetMessageA(&msg, NULL, 0, 0) > 0) { TranslateMessage(&msg); DispatchMessageA(&msg); }
-    g_run = 0; WaitForSingleObject(th, 3000);
+    g_run = 0; up_request(); WaitForSingleObject(th, 3000);
     if (g_di) IDirectInput8_Release(g_di);
     LOG("Closed.\n"); if (g_log) fclose(g_log); if (mx) CloseHandle(mx);
     return 0;
