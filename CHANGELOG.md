@@ -2,11 +2,14 @@
 
 Newest first. "Replayed" means recorded flights played back through the code. "Flown" means a real flight on the author's rig.
 
-## 1.66
+## 1.66 (21 December 2026)
 
 **In short:** 1.65 often locked the stick when it shouldn't. Seven recordings (309 minutes in flight) replayed through both
 versions give 60 lock readings under 400 mph on 1.65, 586 seconds in all. On 1.66 there is one, 0.3 seconds long, just before
 a crash.
+
+**Flown and replayed:** a build one small step earlier flew a 25.7 minute sortie with no false lock. This exact version, and the
+fast-dive timing below, have been checked on recorded flights only.
 
 ### Fixed
 
