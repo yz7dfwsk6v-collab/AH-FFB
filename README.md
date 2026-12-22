@@ -9,9 +9,26 @@ AH-FFB is a small free Windows program. It listens to the game's "Output flight 
 **The one rule: nothing goes into the stick unless the game sent the data for it.**
 
 - **How to use it:** [docs/AH-FFB-user-guide.pdf](docs/AH-FFB-user-guide.pdf)
-- **What changed:** [CHANGELOG.md](CHANGELOG.md)
+- **What changed:** [What's new in 1.66](#whats-new-in-166) and the full [CHANGELOG.md](CHANGELOG.md)
 - **Hardware and VR setup:** [docs/VR-SETUP.md](docs/VR-SETUP.md)
 - **How it works and the evidence (written for 1.65):** [docs/AH-FFB-test-notes.pdf](docs/AH-FFB-test-notes.pdf), with charts from a real test flight. Its figures for the real P-38 that cite a magazine are unverified: no primary source has been found yet.
+
+## What's new in 1.66
+
+**[Download 1.66](https://github.com/yz7dfwsk6v-collab/AH-FFB/releases/latest)** (21 December 2026). **If you run 1.65, please update.** It can lock the stick at ordinary speeds.
+
+| On seven recorded flights, 309 minutes | 1.65 | 1.66 |
+|---|---|---|
+| Stick locks under 400 mph | 60 | 1 |
+| Time spent locked under 400 mph | 586 s | 0.3 s |
+
+- **No more stiff stick in a normal turn or climb.** Weak controls well below a speed already proven on this flight no longer count as a lock.
+- **Pushing forward can't start a lock.** Only a pull can.
+- **Pulling G isn't a lock.** Neither is a nose that is still coming up to your pull.
+- **Pull and push no longer get mixed up.** The app needs far more evidence before it changes its mind.
+- **Fast dives let go on time.** The lock now ends when both roll and pitch show the controls are back.
+
+Checked by replaying recorded flights. A build one small step earlier also flew 25.7 minutes with no false lock. Details and known limits: [CHANGELOG.md](CHANGELOG.md).
 
 ## Where the data comes from
 
