@@ -17,18 +17,21 @@ AH-FFB is a small free Windows program. It listens to the game's "Output flight 
 
 **[Download 1.66](https://github.com/yz7dfwsk6v-collab/AH-FFB/releases/latest)** (21 December 2026). **If you run 1.65, please update.** It can lock the stick at ordinary speeds.
 
-| On seven recorded flights, 309 minutes | 1.65 | 1.66 |
+| On 23 recordings, 475 minutes in flight | 1.65 | 1.66 |
 |---|---|---|
-| Stick locks under 400 mph | 60 | 1 |
-| Time spent locked under 400 mph | 586 s | 0.3 s |
+| Stick locks under 400 mph | 116 | 3 |
+| Time spent locked under 400 mph | 644 s | 7 s |
 
-- **No more stiff stick in a normal turn or climb.** Weak controls well below a speed already proven on this flight no longer count as a lock.
+- **Far fewer false locks in a normal turn or climb.** Weak controls well below a speed already proven on this flight no longer count as a lock.
 - **Pushing forward can't start a lock.** Only a pull can.
 - **Pulling G isn't a lock.** Neither is a nose that is still coming up to your pull.
 - **Pull and push no longer get mixed up.** The app needs far more evidence before it changes its mind.
 - **Fast dives let go on time.** The lock now ends when both roll and pitch show the controls are back.
 
-Checked by replaying recorded flights. A build one small step earlier also flew 25.7 minutes with no false lock. Details and known limits: [CHANGELOG.md](CHANGELOG.md).
+**Known limit:** early in a flight, before you have pulled at a higher speed, it can still lock at ordinary speed. If the stick goes
+stiff when it shouldn't, Ctrl+Alt+F cuts every force.
+
+Checked by replaying recorded flights. These numbers were corrected on 22 December 2026; the change log says why. A build one small step earlier also flew 25.7 minutes with no false lock. Details and known limits: [CHANGELOG.md](CHANGELOG.md).
 
 ## Where the data comes from
 
@@ -129,9 +132,9 @@ It talks to the stick through standard DirectInput, so other force feedback stic
 
 ## Status
 
-One pilot and one stick, 19 to 21 December 2026. Mostly the P-38L.
+One pilot and one stick, 19 to 22 December 2026. Mostly the P-38L.
 
-- **False locks:** in 309 recorded minutes, 1.65 gives 60 lock readings under 400 mph and 1.66 gives one. See
+- **False locks:** in 475 recorded minutes, 1.65 gives 116 locks under 400 mph and 1.66 gives three. See
   [CHANGELOG.md](CHANGELOG.md).
 - **Fast dives:** checked on four recorded P-38L dives. The controls went weak at about Mach 0.67, and 1.66 lets go of the
   lock when they come back.
