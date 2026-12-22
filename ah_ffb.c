@@ -34,7 +34,7 @@ typedef struct {
     double skid_gain, skid_max, bob_gain, bob_max, rumble, lock;
     int skid_invert;
 } Cfg;
-typedef struct { int ok, flying, id; double t, alt, mph, q, nz, ny, aoa, mach, vs, bank, pitch, hdg; } Sample;
+typedef struct { int ok, flying, id; double t, alt, mph, q, nz, ny, aoa, mach, vs, bank, pitch, hdg, p; } Sample;      /* p = roll rate, deg/s */
 typedef struct { double pitch, roll, damp, damp_p, buf_mag, buf_hz, skid, bob, comp; int dead; } Feel;
 typedef struct { double conf, last_t, thump, sink; int on; } Ground;
 /* Elevator authority, learned from the game itself: how much angle of attack the plane gives per unit of stick.
@@ -42,7 +42,11 @@ typedef struct { double conf, last_t, thump, sink; int on; } Ground;
    the game has locked the stick - whatever the plane, whatever the speed. */
 #define AUTH_NB 40
 #define AUTH_QSTEP 20.0
-typedef struct { double an, qn, kref, a, hist[32], tab[AUTH_NB], used, low, meas_t, idle_t; int hi, tabn[AUTH_NB], tgood[AUTH_NB], measuring, kn, dead; } Auth;
+#define DROP_MARGIN 0.03     /* v1.66: how far below the proven Mach counts as clearly slower */
+typedef struct { double sm, mm, k, ks, km, kt, r, age, neg; } Wit;
+typedef struct { double an, qn, kref, a, hist[32], tab[AUTH_NB], used, low, meas_t, idle_t; int hi, tabn[AUTH_NB], tgood[AUTH_NB], measuring, kn, dead;
+    double good_m, k0; int drop;
+    double rt, xl, dl, dh, ah, pw_t, pb_t, good_any; Wit wr, wp; int lk, ours; double ahist[32]; } Auth;  /* v1.66: roll answer per stick, as a share of what this aircraft gave earlier in the flight */      /* v1.66: fastest Mach this flight where a pull worked, kref before the pull, controls dropped out */
 
 static void cfg_defaults(Cfg *c) {
     c->master = 1.0; c->q_ref = 450; c->min_s = 0.08; c->max_s = 0.90; c->roll_ratio = 0.65; c->g_gain = 0.15; c->smooth = 0.15;
@@ -86,7 +90,7 @@ static Sample parse_line(const char *s) {
     r.mach = sp / (1116.45 * sqrt(tr));
     r.nz = nz / 32.174; r.ny = ny / 32.174;
     r.aoa = sp > 60 ? atan2(-vu, vf) / D2R : 0;
-    r.bank = v[12]; r.pitch = v[13]; r.hdg = v[14];
+    r.bank = v[12]; r.pitch = v[13]; r.hdg = v[14]; r.p = n > 15 ? v[15] : 0;
     return r;
 }
 
@@ -125,9 +129,9 @@ static void pull_update(PullLearn *p, const Sample *s, double y_norm, int ground
 }
 static void auth_reset(Auth *a) { memset(a, 0, sizeof *a); a->kref = 13; a->a = 1; a->used = 1; a->qn = 0; }
 /* d = stick deflection toward "pull", -1..+1 */
-static void auth_update(Auth *a, const Sample *s, double d, int ground, double dt) {
+static void auth_pitch(Auth *a, const Sample *s, double d, int ground, double dt) {
     int i, b; double trim, gain, inst, steady, r = dt / 0.02;
-    a->hist[a->hi++ & 31] = d; a->measuring = 0;
+    a->ahist[a->hi & 31] = s->aoa; a->hist[a->hi++ & 31] = d; a->measuring = 0;
     if (!s->flying || ground || s->mph < 100 || s->q < 15 || fabs(s->aoa) > 25) { a->used = 1; a->meas_t = 0; return; }
     steady = fabs(d - a->hist[(a->hi + 32 - (int)(0.3 / dt > 31 ? 31 : 0.3 / dt)) & 31]);
     if (fabs(d) < 0.06 && steady < 0.05 && fabs(s->aoa) < 12) {            /* hands neutral: this is the trimmed angle of attack */
@@ -139,6 +143,7 @@ static void auth_update(Auth *a, const Sample *s, double d, int ground, double d
        and that used to read as "stick moved, nothing happened" - a false lock. A real lock is one you pull against. */
     if (!(a->qn > 0 && d >= 0.30 && steady < 0.12 && s->aoa < 12.5 && s->aoa > -9)) a->meas_t = 0;
     if (a->qn > 0 && d >= 0.30 && steady < 0.12 && s->aoa < 12.5 && s->aoa > -9) {
+        if (a->meas_t <= 0 && !a->drop) a->k0 = a->kref;
         trim = -2.0 + (a->an + 2.0) * a->qn / s->q;                         /* 1 G trim angle scales with 1/q */
         gain = (s->aoa - trim) / d;
         if (s->q > 40 && s->q < 140) {                                      /* slow-speed band: learn what full authority looks like */
@@ -150,11 +155,24 @@ static void auth_update(Auth *a, const Sample *s, double d, int ground, double d
         { double gf = clamp((s->nz - 1.0) / 2.5, 0, 1); if (inst < gf) inst = gf;
           gf = clamp((s->aoa - 2.0) / 6.0, 0, 1); if (inst < gf) inst = gf; }   /* nor is a wing already at a high angle (slow, mushing) */
         a->a += (inst - a->a) * 0.08 * r; a->measuring = 1; a->meas_t += dt; a->idle_t = 0;
+        /* v1.66: a compressibility lock comes with speed. If this aircraft already answered a pull at a clearly higher
+           Mach on this flight, weak controls down here are something else (seen in recordings: pitch and roll both
+           fade for about 10 s, then return). Leave the feel alone, and do not learn from it. */
+        if (a->a > 0.6) a->drop = 0;
+        else if (a->meas_t >= 0.5 && a->a < 0.45 && a->good_m > 0 && s->mach < a->good_m - DROP_MARGIN) a->drop = 1;
+        if (a->drop) { a->kref = a->k0; a->low = 0; a->dead = 0; a->used = 1; return; }
+        /* v1.66: slower than a speed already proven on this flight, a weak answer is never the air locking the controls,
+           so it does not stiffen the stick at all, not even a little. */
+        if (a->good_m > 0 && s->mach < a->good_m - DROP_MARGIN) { a->low = 0; a->dead = 0; a->used = 1; if (a->a <= 0.6) return; }
+        /* v1.66: the nose is still coming up to the pull (after a push, a bump or a hit): that is an answer, only a late one.
+           In the recorded locks the angle stays flat. Wait before starting a lock. */
+        if (a->used > 0.6 && a->a < 0.6 && s->aoa - a->ahist[(a->hi - 1 - (int)(0.3 / dt > 30 ? 30 : 0.3 / dt)) & 31] > 0.5) return;
         if (a->meas_t < 0.5) return;                                         /* half a second of steady evidence before believing it */
         /* Lost authority at a speed where the controls worked fine earlier (or faster)? That is not a speed lock:
            the elevator itself has stopped answering - shot off, torn off, jammed. The stick goes dead, not stiff. */
         a->low = a->a < 0.38 ? a->low + dt : 0;
         if (a->a > 0.6 && a->tgood[b] < 100000) a->tgood[b]++;
+        if (a->a > 0.6 && s->mach > a->good_m) a->good_m = s->mach;
         if (!a->dead && a->low > 1.2 && fabs(d) > 0.5 && s->mph > 150) { for (i = (b > 0 ? b - 1 : 0); i < AUTH_NB; i++) if (a->tgood[i] > 80) { a->dead = 1; break; } }
         if (a->dead && a->a > 0.6) a->dead = 0;
         if (a->dead) { a->used = 1; return; }
@@ -165,8 +183,58 @@ static void auth_update(Auth *a, const Sample *s, double d, int ground, double d
         /* No pull to measure with. Hold the last reading for a second, then let go: the lock is only ever
            what the game shows while you are pulling, never a memory of an earlier dive. */
         a->idle_t += dt;
-        if (a->idle_t > 1.0) { a->used += (1.0 - a->used) * dt / 1.5; a->a += (a->used - a->a) * 0.05 * r; }
+        if (a->idle_t > 1.0) { a->drop = 0; a->used += (1.0 - a->used) * dt / 1.5; a->a += (a->used - a->a) * 0.05 * r; }
     }
+}
+
+/* v1.66: two more witnesses for the timing of a lock, both "stick moved, did the aircraft follow", scored against what
+   this aircraft did earlier in the flight. In every fast dive on record the game weakens roll and pitch together and
+   gives them back together. G alone cannot tell "the controls are back" from "something else raised the nose": the
+   dive brake does that. Both must agree before they start a lock, and either one can end it. */
+#define WIT_WEAK 0.20     /* the recorded dives leave 0.09 to 0.12 of the roll; battle damage and slow flight usually leave more */
+static void wit_reset(Wit *w) { w->sm = w->mm = 0; w->age = 9; }
+static void wit_add(Wit *w, double in, double out, double floor2, double dt) {
+    double k = fmin(dt / 0.25, 1), sl;
+    w->sm += (in * out - w->sm) * k; w->mm += (in * in - w->mm) * k; w->age += dt;
+    if (w->mm < floor2) return;                                              /* stick too still to say anything */
+    sl = w->sm / w->mm;
+    if (w->kt < 2.0) { w->ks += sl * w->mm * dt; w->km += w->mm * dt; w->kt += dt; w->k = w->ks / w->km; return; }
+    if (fabs(w->k) < 1e-6) { w->kt = w->ks = w->km = 0; return; }
+    w->r = sl / w->k; w->age = 0;
+    w->neg = w->r < -0.5 ? w->neg + dt : fmax(0, w->neg - dt);
+    if (w->neg > 1.0) { w->kt = w->ks = w->km = w->neg = 0; w->age = 9; return; }   /* learned it backwards (a spin, say): learn again */
+    if (w->r > 0.5) w->k += (sl - w->k) * fmin(dt / (w->r > 1 ? 1.0 : 4.0), 1);     /* never learn from a weak spell */
+}
+static void auth_witness(Auth *a, const Sample *s, double d, double x, int ground) {
+    double dt = s->t - a->rt, k; a->rt = s->t;
+    if (dt <= 0) return;                                                     /* no new packet since last time */
+    if (dt > 0.2 || ground || s->mph < 100 || fabs(s->aoa) > 12.5) { a->xl = x; a->dl = a->dh = d; a->ah = s->aoa; wit_reset(&a->wr); wit_reset(&a->wp); return; }
+    k = fmin(dt / 0.15, 1); a->xl += (x - a->xl) * k; a->dl += (d - a->dl) * k;       /* the aircraft follows the stick with a short delay */
+    k = fmin(dt / 1.0, 1);  a->dh += (a->dl - a->dh) * k; a->ah += (s->aoa - a->ah) * k;   /* pitch: movement around the last second only, so trim and dive brake drop out */
+    wit_add(&a->wr, a->xl, s->p, 0.01, dt);
+    wit_add(&a->wp, a->dl - a->dh, s->aoa - a->ah, 0.01, dt);
+}
+static void auth_update(Auth *a, const Sample *s, double d, double x, int ground, double dt) {
+    double gm = a->good_m, qi; const Wit *R = &a->wr, *P = &a->wp;
+    int rweak, rback, pback;
+    auth_witness(a, s, d, x, ground);
+    rweak = R->kt >= 2.0 && R->age < 1.0 && fabs(R->r) < WIT_WEAK;
+    rback = R->kt >= 2.0 && R->age < 0.3 && R->r > 0.6;
+    pback = P->kt >= 2.0 && P->age < 0.5 && P->r > 0.35;
+    auth_pitch(a, s, d, ground, dt);
+    if (!s->flying || ground || s->mph < 100) { a->lk = 0; a->pw_t = 0; a->pb_t = 0; return; }
+    a->pb_t = pback ? a->pb_t + dt : 0;
+    if ((rback || (P->kt >= 2.0 && P->age < 0.1 && P->r > 0.6 && !rweak)) && s->mach > a->good_any) a->good_any = s->mach;   /* fastest Mach either axis was seen working */
+    if (a->good_any < a->good_m && !rweak) a->good_any = a->good_m;
+    if (a->lk && rweak) a->good_m = gm;                                      /* a G rise during a lock proves nothing */
+    qi = a->qn > 0 && d >= 0.15 ? (s->aoa - (-2.0 + (a->an + 2.0) * a->qn / s->q)) / d / a->kref : 1;
+    a->pw_t = rweak && R->mm > 0.06 && !pback && qi < 0.38 && s->nz < 2.25 && s->aoa < 5 ? a->pw_t + dt : 0;
+    if (!a->lk && !a->drop && !a->dead && rweak && R->mm > 0.06 && !pback &&   /* a quarter stick or more: a little held aileron in a climb is just keeping level */
+        a->good_any > 0 && s->mach >= a->good_any - DROP_MARGIN && (a->pw_t > 0.2 || a->used < 0.45)) a->lk = a->ours = 1;
+    if (a->lk && (rback || a->pb_t > 1.5 || !rweak || a->dead)) a->lk = 0;    /* 1.5 s: a dive brake kick can look like a pitch answer for about a second */
+    if (a->ours && !a->lk && (rback || a->pb_t > 1.5)) { a->a = a->used = 1; a->idle_t = 0; a->ours = 0; }
+    if (a->ours && !a->lk && a->used > 0.6) a->ours = 0;
+    if (a->lk) { a->used = fmin(a->used, fabs(R->r)); a->a = fmin(a->a, a->used); a->idle_t = 0; a->low = 0; }
 }
 
 static void target(const Cfg *c, const Sample *s, const Ground *g, const Auth *au, int fresh, Feel *t) {
@@ -661,8 +729,8 @@ static DWORD WINAPI worker(LPVOID arg) {
         if (g_dev && rd_ok && fresh && cur.flying) { LONG py = sy;
             if (!pl.decided) { pull_update(&pl, &cur, ((double)py - 32767.0) / 32767.0, gr.on, 0.02); if (pl.decided) { pull = pl.pull; LOG("Pull direction confirmed: pitch axis value goes %s when you pull\n", pull > 0 ? "up" : "down"); } }
             dstick = pull * ((double)py - 32767.0) / 32767.0; }
-        if (fresh && g_dev && rd_ok) auth_update(&au, &cur, dstick, gr.on, 0.02);
-        if (!fresh || !cur.flying || !g_dev || !rd_ok) { auth_reset(&au); if (!g_dev || !rd_ok) dstick = 0; }
+        if (fresh && g_dev && rd_ok) auth_update(&au, &cur, dstick, ((double)sx - 32767.0) / 32767.0, gr.on, 0.02);
+        if (!fresh || !cur.flying || !g_dev || !rd_ok) { Auth o = au; auth_reset(&au); if (cur.flying) { au.good_m = o.good_m; au.good_any = o.good_any; au.wr = o.wr; au.wp = o.wp; wit_reset(&au.wr); wit_reset(&au.wp); } if (!g_dev || !rd_ok) dstick = 0; }   /* v1.66: a stream gap in flight keeps what was learned */
         target(&c, &cur, &gr, &au, fresh, &t);
         f.pitch += (t.pitch - f.pitch) * c.smooth; f.roll += (t.roll - f.roll) * c.smooth;
         f.damp  += (t.damp - f.damp) * c.smooth;   f.skid += (t.skid - f.skid) * c.smooth;
@@ -1040,14 +1108,14 @@ int main(int argc, char **argv) {
         if (e) { e = strdup(e); for (t = strtok(e, ";"); t; t = strtok(NULL, ";")) strcpy(ck_att[ck_natt++], t); } for (i = 3; i < argc && nf < 64; i++) strcpy(files[nf++], argv[i]); printf("result %d\n", ck_report(argv[2], files, nf, "controls_check.txt")); return 0; }
     cfg_defaults(&c); cfg_tier(&c, argc > 2 ? atoi(argv[2]) : 2); memset(&g, 0, sizeof g); auth_reset(&au); memset(&pl, 0, sizeof pl);
     while (fgets(line, sizeof line, fp)) {
-        char *p = line; int col = 0; double sy = 32767; Sample s;
+        char *p = line; int col = 0; double sx = 32767, sy = 32767; Sample s;
         if (!isdigit((unsigned char)line[0])) continue;
-        for (col = 0; col < 9 && p; col++) { if (col == 3) sy = atof(p); p = strchr(p, ','); if (p) p++; }
+        for (col = 0; col < 9 && p; col++) { if (col == 2) sx = atof(p); if (col == 3) sy = atof(p); p = strchr(p, ','); if (p) p++; }
         if (!p) continue;
         s = parse_line(p); if (!s.ok) continue; if (t0 < 0) t0 = s.t;
         ground_update(&g, &s);
         if (!pl.decided) { pull_update(&pl, &s, (sy - 32767.0) / 32767.0, g.on, 0.01); if (pl.decided) printf("pull decided %+d at t=%.1f (ev min %.1f max %.1f)\n", pl.pull, s.t - t0, pl.evmin, pl.evmax); }
-        if (s.flying) auth_update(&au, &s, (pl.pull ? pl.pull : 1) * (sy - 32767.0) / 32767.0, g.on, 0.01); else auth_reset(&au);
+        if (s.flying) auth_update(&au, &s, (pl.pull ? pl.pull : 1) * (sy - 32767.0) / 32767.0, (sx - 32767.0) / 32767.0, g.on, 0.01); else auth_reset(&au);
         target(&c, &s, &g, &au, 1, &t); n++;
         if (s.flying && !g.on && s.mph > 120) { i = (int)(s.mph / 50); if (i > 7) i = 7; sum[i] += au.used; cnt[i]++; }
         if (s.flying && s.t - lastp >= (argc > 3 ? atof(argv[3]) : 1e9)) { lastp = s.t;

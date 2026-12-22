@@ -9,7 +9,9 @@ AH-FFB is a small free Windows program. It listens to the game's "Output flight 
 **The one rule: nothing goes into the stick unless the game sent the data for it.**
 
 - **How to use it:** [docs/AH-FFB-user-guide.pdf](docs/AH-FFB-user-guide.pdf)
-- **How it works and the evidence:** [docs/AH-FFB-test-notes.pdf](docs/AH-FFB-test-notes.pdf), with charts from a real test flight
+- **What changed:** [CHANGELOG.md](CHANGELOG.md)
+- **Hardware and VR setup:** [docs/VR-SETUP.md](docs/VR-SETUP.md)
+- **How it works and the evidence (written for 1.65):** [docs/AH-FFB-test-notes.pdf](docs/AH-FFB-test-notes.pdf), with charts from a real test flight. Its figures for the real P-38 that cite a magazine are unverified: no primary source has been found yet.
 
 ## Where the data comes from
 
@@ -38,7 +40,7 @@ The program was first built by capturing the packets and decoding them blind. Th
 | Stall buffet | Angle of attack |
 | Skid lean | Side acceleration |
 | Runway rumble | On-ground state and ground speed |
-| Control lock in a fast dive | How much the aircraft answers your pull, compared with earlier in the same flight |
+| Control lock in a fast dive | How much the aircraft answers your pull and your roll, compared with earlier in the same flight |
 
 ## What it does on your computer
 
@@ -110,18 +112,16 @@ It talks to the stick through standard DirectInput, so other force feedback stic
 
 ## Status
 
-One pilot, one stick, a handful of flights, all on 19 December 2026. Version 1.65 is the one that was flown last.
+One pilot and one stick, 19 to 21 December 2026. Mostly the P-38L.
 
-Works, flown many times: stick weight, G force, stall buffet, skid, runway rumble, and taking the stick back from the game on entering the cockpit (including in VR).
+- **False locks:** in 309 recorded minutes, 1.65 gives 60 lock readings under 400 mph and 1.66 gives one. See
+  [CHANGELOG.md](CHANGELOG.md).
+- **Fast dives:** checked on four recorded P-38L dives. The controls went weak at about Mach 0.67, and 1.66 lets go of the
+  lock when they come back.
+- **Works, flown many times:** stick weight, G force, stall buffet, skid, runway rumble, and taking the stick back from the
+  game on entering the cockpit, VR included.
 
-Seen working once: the control lock in a real compression dive (P-38L, Mach 0.68).
-
-Known gaps:
-
-- Damaged controls are not detected reliably. After a hit the stick can stay heavy when it should go slack.
-- At about 430 mph on the deck the program once read low elevator authority while the aircraft was still pulling 4 G. Not settled yet.
-- The lock release added in 1.63 has not been exercised in a real compression dive.
-- The Check controls button has been tested on real map files but only lightly on Windows.
+Known limits are listed in the change log.
 
 ## Build it yourself
 
