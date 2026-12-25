@@ -11,7 +11,7 @@ AH-FFB is a small free Windows program. It listens to the game's "Output flight 
 - **How to use it:** [docs/AH-FFB-user-guide.pdf](docs/AH-FFB-user-guide.pdf)
 - **What changed:** [What's new in 1.66](#whats-new-in-166) and the full [CHANGELOG.md](CHANGELOG.md)
 - **Hardware and VR setup:** [docs/VR-SETUP.md](docs/VR-SETUP.md)
-- **How it works and the evidence (written for 1.65):** [docs/AH-FFB-test-notes.pdf](docs/AH-FFB-test-notes.pdf), with charts from a real test flight. Read it as a record of that flight, not of the real aircraft. On page 4, three rows of the table that compares the dive with the real P-38 cite *Plane & Pilot* magazine and *Vintage Aviation News*. This project does not accept those as sources (see [CONTRIBUTING.md](CONTRIBUTING.md)), so treat those three rows as unverified. The app uses none of them: as the notes say, nobody gave the app a number for the P-38.
+- **How it works and the evidence (written for 1.65):** [docs/AH-FFB-test-notes.pdf](docs/AH-FFB-test-notes.pdf), with charts from a real test flight. Its table comparing the dive with the real P-38 was revised on 25 December 2026: three rows that cited magazines now quote the pilot's manual for the P-38D to G, T.O. 01-75F-1, page 30. The app uses none of it: as the notes say, nobody gave the app a number for the P-38.
 
 ## What's new in 1.66
 
