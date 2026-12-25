@@ -11,7 +11,7 @@ AH-FFB is a small free Windows program. It listens to the game's "Output flight 
 - **How to use it:** [docs/AH-FFB-user-guide.pdf](docs/AH-FFB-user-guide.pdf)
 - **What changed:** [What's new in 1.66](#whats-new-in-166) and the full [CHANGELOG.md](CHANGELOG.md)
 - **Hardware and VR setup:** [docs/VR-SETUP.md](docs/VR-SETUP.md)
-- **How it works and the evidence (written for 1.65):** [docs/AH-FFB-test-notes.pdf](docs/AH-FFB-test-notes.pdf), with charts from a real test flight. Its table setting the dive beside the real P-38 was revised on 25 December 2026: the column that cited magazines now cites the Pilot Training Manual for the P-38 Lightning, AAF Manual 51-127-1, pages 74 to 76. The two are set side by side, not scored.
+- **How it works and the evidence (written for 1.65):** [docs/AH-FFB-test-notes.pdf](docs/AH-FFB-test-notes.pdf), with charts from a real test flight. Its table setting the dive beside the real P-38 was revised on 25 December 2026: the column that cited magazines now cites the Pilot Training Manual for the P-38 Lightning, AAF Manual 51-127-1, pages 74 to 76. The two are set side by side, not scored, and the comparison is not exact.
 
 ## What's new in 1.66
 
